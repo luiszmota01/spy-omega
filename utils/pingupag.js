@@ -23,12 +23,11 @@ export async function pingupagRequest(path, options = {}) {
   if (!response.ok) {
     const error = new Error("PINGUPAG_REQUEST_FAILED");
     error.status = response.status;
-    error.providerMessage = typeof data?.message === "string" ? data.message : null;
     throw error;
   }
   return { data, status: response.status };
 }
 
 export function digits(value) {
-  return String(value || "").replace(/\\D/g, "");
+  return String(value || "").replace(/\D/g, "");
 }
