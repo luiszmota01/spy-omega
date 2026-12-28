@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { digits, pingupagRequest } from "../../utils/pingupag.js";
 
 const OFFERS = new Map([
@@ -12,7 +13,7 @@ export default async function handler(req, res) {
   }
 
   const amountInput = Number(req.body?.amount);
-  const offer = OFFERS.get(Number(amountInput.toFixed?.(2) ?? amountInput));
+  const offer = OFFERS.get(Math.round(amountInput * 100) / 100);
   const name = String(req.body?.name || "").trim();
   const email = String(req.body?.email || "").trim().toLowerCase();
   const phone = digits(req.body?.phone);
@@ -20,7 +21,7 @@ export default async function handler(req, res) {
 
   if (!offer) return res.status(400).json({ error: "Oferta inválida." });
   if (name.length < 2) return res.status(400).json({ error: "Informe seu nome." });
-  if (!email || !/^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$/.test(email)) {
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
     return res.status(400).json({ error: "Informe um e-mail válido." });
   }
   if (phone.length < 10 || phone.length > 11) {
@@ -30,11 +31,11 @@ export default async function handler(req, res) {
     return res.status(400).json({ error: "Informe um CPF ou CNPJ válido." });
   }
 
-  const reference = `spy-${crypto.randomUUID()}`;
+  const reference = \`spy-\${randomUUID()}\`;
   const forwardedHost = req.headers["x-forwarded-host"] || req.headers.host;
   const protocol = req.headers["x-forwarded-proto"] || "https";
-  const configuredBase = String(process.env.PUBLIC_BASE_URL || "").trim().replace(/\\/$/, "");
-  const baseUrl = configuredBase || (forwardedHost ? `${protocol}://${forwardedHost}` : "");
+  const configuredBase = String(process.env.PUBLIC_BASE_URL || "").trim().replace(/\/$/, "");
+  const baseUrl = configuredBase || (forwardedHost ? \`\${protocol}://\${forwardedHost}\` : "");
 
   const payload = {
     amount: offer.amount,
@@ -44,7 +45,7 @@ export default async function handler(req, res) {
     reference,
     source: "api_externa",
     customer: { name, email, phone, document },
-    ...(baseUrl ? { postback_url: `${baseUrl}/api/payment/webhook` } : {}),
+    ...(baseUrl ? { postback_url: \`\${baseUrl}/api/payment/webhook\` } : {}),
   };
 
   try {
@@ -57,7 +58,7 @@ export default async function handler(req, res) {
     const pixCode = data?.qr_code ?? data?.transaction?.qr_code ?? null;
     const qrBase64 = data?.qr_code_base64 ?? data?.transaction?.qr_code_base64 ?? null;
     const pixImage = typeof qrBase64 === "string"
-      ? (qrBase64.startsWith("data:") ? qrBase64 : `data:image/png;base64,${qrBase64}`)
+      ? (qrBase64.startsWith("data:") ? qrBase64 : \`data:image/png;base64,\${qrBase64}\`)
       : null;
 
     if (!pixCode) {
