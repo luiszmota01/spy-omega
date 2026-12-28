@@ -1,4 +1,6 @@
-import { pingupagRequest, digits } from "../../utils/pingupag.js";
+import { pingupagRequest } from "../../utils/pingupag.js";
+
+const ALLOWED_AMOUNTS = new Set([990, 1490]);
 
 export default async function handler(req, res) {
   if (req.method !== "POST") {
@@ -6,13 +8,15 @@ export default async function handler(req, res) {
     return res.status(405).json({ error: "Method not allowed" });
   }
 
-  // Webhook payloads are untrusted: the supplied documentation does not define
-  // a signature/header verification scheme. Confirm status with the API instead.
+  // The supplied API documentation does not define a webhook signature.
+  // Treat the incoming payload as untrusted and verify it against the API.
   const body = req.body && typeof req.body === "object" ? req.body : {};
   const reference = String(body.external_id || body.store_reference || "").trim();
   const reportedAmount = Number(body.amount);
 
-  if (!reference || !Number.isSafeInteger(reportedAmount) || reportedAmount <= 0) {
+  if (!/^spy-[0-9a-f-]{36}$/i.test(reference) ||
+      !Number.isSafeInteger(reportedAmount) ||
+      !ALLOWED_AMOUNTS.has(reportedAmount)) {
     return res.status(400).json({ error: "Invalid webhook payload." });
   }
 
@@ -21,7 +25,7 @@ export default async function handler(req, res) {
       action: "list_transactions",
       external_id: reference,
     });
-    const { data } = await pingupagRequest(`/gateway/v1/query?${query.toString()}`, {
+    const { data } = await pingupagRequest(\`/gateway/v1/query?\${query.toString()}\`, {
       method: "GET",
     });
 
@@ -37,14 +41,12 @@ export default async function handler(req, res) {
 
     const verifiedStatus = String(transaction.status || "").toLowerCase();
     const webhookStatus = String(body.status || "").toLowerCase();
-    if (verifiedStatus !== webhookStatus) {
+    if (!verifiedStatus || verifiedStatus !== webhookStatus) {
       return res.status(409).json({ error: "Transaction status mismatch." });
     }
 
-    // This endpoint only acknowledges a provider-verified event. It does NOT
-    // grant site access: the current repository has no durable order/entitlement
-    // store or authenticated payment-status flow. That must be added before
-    // claiming automatic post-payment unlock.
+    // Acknowledges only a provider-verified event. No automatic access grant
+    // is performed until the app has a durable order/entitlement store.
     return res.status(200).json({
       received: true,
       verified: true,
