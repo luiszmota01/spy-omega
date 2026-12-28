@@ -1,93 +1,97 @@
-export default async function handler(req, res) {
-  if (req.method !== "POST") return res.status(405).json({ error: "Method not allowed" });
+import { digits, pingupagRequest } from "../../utils/pingupag.js";
 
-  const amount = Number(req.body?.amount);
+const OFFERS = new Map([
+  [9.9, { amount: 990, description: "Instaspy - Oferta especial" }],
+  [14.9, { amount: 1490, description: "Instaspy - Acesso completo" }],
+]);
+
+export default async function handler(req, res) {
+  if (req.method !== "POST") {
+    res.setHeader("Allow", "POST");
+    return res.status(405).json({ error: "Method not allowed" });
+  }
+
+  const amountInput = Number(req.body?.amount);
+  const offer = OFFERS.get(Number(amountInput.toFixed?.(2) ?? amountInput));
   const name = String(req.body?.name || "").trim();
   const email = String(req.body?.email || "").trim().toLowerCase();
-  const phone = String(req.body?.phone || "").trim();
-  const document = String(req.body?.document || "").replace(/\D/g, "");
+  const phone = digits(req.body?.phone);
+  const document = digits(req.body?.document);
 
-  if (!Number.isFinite(amount) || amount <= 0) {
-    return res.status(400).json({ error: "Valor inválido." });
+  if (!offer) return res.status(400).json({ error: "Oferta inválida." });
+  if (name.length < 2) return res.status(400).json({ error: "Informe seu nome." });
+  if (!email || !/^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$/.test(email)) {
+    return res.status(400).json({ error: "Informe um e-mail válido." });
   }
-  if (!email || !email.includes("@")) return res.status(400).json({ error: "Informe seu e-mail." });
-  if (name.length < 2) {
-    return res.status(400).json({ error: "Informe seu nome." });
+  if (phone.length < 10 || phone.length > 11) {
+    return res.status(400).json({ error: "Informe um telefone com DDD." });
   }
-  if (!phone) return res.status(400).json({ error: "Informe seu telefone." });
-  if (!document) return res.status(400).json({ error: "Informe seu CPF ou CNPJ." });
-
-  const publicKey = process.env.AMPLOPAY_PUBLIC_KEY;
-  const secretKey = process.env.AMPLOPAY_SECRET_KEY;
-  if (!publicKey || !secretKey) {
-    return res.status(503).json({
-      error: "Pagamento ainda não configurado.",
-      code: "AMPL0PAY_NOT_CONFIGURED",
-    });
+  if (![11, 14].includes(document.length)) {
+    return res.status(400).json({ error: "Informe um CPF ou CNPJ válido." });
   }
 
-  const identifier = `spy-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
-  const host = req.headers["x-forwarded-host"] || req.headers.host;
+  const reference = `spy-${crypto.randomUUID()}`;
+  const forwardedHost = req.headers["x-forwarded-host"] || req.headers.host;
   const protocol = req.headers["x-forwarded-proto"] || "https";
-  const publicBaseUrl = String(process.env.PUBLIC_BASE_URL || "").trim().replace(/\/$/, "");
-  const callbackUrl = publicBaseUrl ? `${publicBaseUrl}/api/payment/webhook` : (host ? `${protocol}://${host}/api/payment/webhook` : undefined);
+  const configuredBase = String(process.env.PUBLIC_BASE_URL || "").trim().replace(/\\/$/, "");
+  const baseUrl = configuredBase || (forwardedHost ? `${protocol}://${forwardedHost}` : "");
 
   const payload = {
-    identifier,
-    amount: Number(amount.toFixed(2)),
-    client: {
-      name,
-      email,
-      phone,
-      document,
-    },
-    products: [{ id: amount === 9.9 ? "spy-omega-special" : "spy-omega", name: amount === 9.9 ? "Spy Omega - Oferta Especial" : "Spy Omega", quantity: 1, price: Number(amount.toFixed(2)), physical: false }],
-    metadata: { provider: "Spy Omega", orderId: identifier },
-    ...(callbackUrl ? { callbackUrl } : {}),
+    amount: offer.amount,
+    currency: "BRL",
+    payment_method: "pix",
+    description: offer.description,
+    reference,
+    source: "api_externa",
+    customer: { name, email, phone, document },
+    ...(baseUrl ? { postback_url: `${baseUrl}/api/payment/webhook` } : {}),
   };
 
   try {
-    const response = await fetch("https://app.amplopay.com/api/v1/gateway/pix/receive", {
+    const { data, status } = await pingupagRequest("/gateway/v1/transaction", {
       method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        "x-public-key": publicKey,
-        "x-secret-key": secretKey,
-      },
       body: JSON.stringify(payload),
     });
 
-    const data = await response.json().catch(() => ({}));
+    const transactionId = data?.transaction_id ?? data?.transaction?.id ?? null;
+    const pixCode = data?.qr_code ?? data?.transaction?.qr_code ?? null;
+    const qrBase64 = data?.qr_code_base64 ?? data?.transaction?.qr_code_base64 ?? null;
+    const pixImage = typeof qrBase64 === "string"
+      ? (qrBase64.startsWith("data:") ? qrBase64 : `data:image/png;base64,${qrBase64}`)
+      : null;
 
-    if (!response.ok) {
-      return res.status(response.status >= 400 && response.status < 500 ? response.status : 502).json({
-        error: data?.message || data?.error || "A AmploPay recusou a criação do Pix.",
-        details: data?.details ?? data,
+    if (!pixCode) {
+      return res.status(502).json({
+        error: "A PinguPag não retornou o código Pix. Nenhuma nova tentativa automática foi feita.",
+        code: "PINGUPAG_PIX_MISSING",
       });
     }
 
-    const transactionId = data?.transactionId || data?.transaction?.id || null;
-    const pixCode = data?.pix?.code || null;
-    const pixImage = data?.pix?.image || null;
-    const pixExpiresAt = data?.pix?.expiresAt || null;
-    const checkoutUrl = data?.order?.url || data?.checkoutUrl || null;
-
     return res.status(200).json({
       success: true,
-      identifier,
+      identifier: reference,
       transactionId,
-      status: data?.status || null,
-      transactionStatus: data?.transactionStatus || null,
+      status: data?.status || (status === 202 ? "pending" : null),
+      transactionStatus: data?.transaction?.status || null,
       pix: {
         code: pixCode,
         image: pixImage,
-        expiresAt: pixExpiresAt,
+        expiresAt: data?.expires_at ?? data?.transaction?.expires_at ?? null,
       },
-      checkout_url: checkoutUrl,
+      checkout_url: null,
     });
   } catch (error) {
-    return res.status(502).json({
-      error: "Não foi possível conectar à AmploPay.",
+    if (error?.message === "PINGUPAG_NOT_CONFIGURED") {
+      return res.status(503).json({
+        error: "Pagamento ainda não configurado.",
+        code: "PINGUPAG_NOT_CONFIGURED",
+      });
+    }
+    const status = Number(error?.status);
+    return res.status(status >= 400 && status < 500 ? status : 502).json({
+      error: "Não foi possível criar o Pix na PinguPag.",
+      code: "PINGUPAG_CREATE_FAILED",
+      ...(status ? { providerStatus: status } : {}),
     });
   }
 }
